@@ -7,6 +7,7 @@ Usage:
   aula_sync.py schedule          print the sync windows and the next sync times
   aula_sync.py test-email        send a test email
   aula_sync.py courses           print the enrolled courses and their folder mapping
+  aula_sync.py report [--since YYYY-MM-DD]   read-only grades/assignments/notices overview
 """
 import argparse
 import datetime as dt
@@ -1083,11 +1084,114 @@ def print_schedule():
         print(f"  {t.astimezone():%a %d %b %H:%M}  {kind}")
 
 
+# ---------------------------------------------------------------- report
+# Read-only overview for a grades/deadlines dashboard: gradebook rows, assignment and quiz
+# status, grade files and notice-board posts. Downloads nothing and changes no state.
+REPORT_SKIP = re.compile(r"Radboud|General information", re.I)
+GRADE_FILE = re.compile(r"grade|mark|result|ranking|score|\bnotas?\b|calific|qualif", re.I)
+STATUS_RE = re.compile(r"No submissions have been made yet|No attempt|Submitted for grading|Finished"
+                       r"|Draft \(not submitted\)")
+MARKS_RE = re.compile(r"Grade:? ?[\d.,]+ ?(?:/|out of) ?[\d.,]+|TOTAL:? ?[\d.,]+ ?puntos|[\d.,]+ puntos", re.I)
+
+
+def squash(s):
+    return " ".join(htmllib.unescape(s or "").split())
+
+
+def grade_lines(html):
+    """GRADE lines from the user grade report: item | weight | grade | range | ... (graded rows only)."""
+    out = []
+    for tr in BeautifulSoup(html, "html.parser").select("table.user-grade tr"):
+        cells = [squash(re.sub(r"Cell actions|Grade analysis|Actions", "", td.get_text(" ")))
+                 for td in tr.find_all(["th", "td"], recursive=False)]
+        if len(cells) > 3 and cells[2] and cells[2] not in ("-", "Grade"):
+            out.append("GRADE " + " | ".join(cells))
+    return out
+
+
+def activity_line(cm, html):
+    """One ASSIGN/QUIZ line: dates, submission status, marks and the end of the feedback."""
+    soup = BeautifulSoup(html, "html.parser")
+    text = squash((soup.find(id="region-main") or soup).get_text(" "))
+    dates = soup.select_one("[data-region=activity-dates], .activity-dates")
+    status = STATUS_RE.search(text)
+    grading = re.search(r"Grading status:? ?(Not graded|Graded)", text)
+    feedback = squash((soup.select_one(".feedback, .feedbacktable") or soup.new_tag("i")).get_text(" "))
+    marks = list(dict.fromkeys(MARKS_RE.findall(text)))
+    line = (f"{cm['module'].upper()} aula:{cm['id']} {squash(cm['name'])} | "
+            f"{squash(dates.get_text(' ')) if dates else ''} | "
+            f"{status.group(0) if status else '?'} {grading.group(1) if grading else ''}".rstrip())
+    if marks:
+        line += " | marks: " + "; ".join(marks)
+    if feedback:
+        line += " | feedback end: " + feedback[-160:]
+    return line
+
+
+def post_line(html, since):
+    """POST line for a discussion's first post, or None if it is older than `since`."""
+    soup = BeautifulSoup(html, "html.parser")
+    post = soup.select_one('[data-region="post"], article')
+    if post is None:
+        return None
+    t = post.find("time")
+    try:
+        when = dt.datetime.fromisoformat(t["datetime"]).date()
+    except (TypeError, KeyError, ValueError):
+        when = None  # unknown date: report it rather than drop it
+    if when and since and when < since:
+        return None
+    subject = post.select_one('h3, [data-region-content="forum-post-core-subject"]')
+    body = post.select_one(".post-content-container")
+    return (f"POST {squash(t.get_text(' ')) if t else ''} | {squash(subject.get_text(' ')) if subject else ''}"
+            f" | {squash(body.get_text(' '))[:1200] if body else ''}")
+
+
+def course_report(m, c, since):
+    out = [f"\n## {c['id']} {squash(c['fullname'])}"]
+    try:
+        out += grade_lines(m.get(f"{L.BASE}/grade/report/user/index.php?id={c['id']}").text)
+        for cm in m.course_state(c["id"])["cm"]:
+            mod = cm["module"]
+            if mod in ("assign", "quiz"):
+                out.append(activity_line(cm, m.get(f"{L.BASE}/mod/{mod}/view.php?id={cm['id']}").text))
+            elif "forum" in mod:
+                listing = BeautifulSoup(m.get(f"{L.BASE}/mod/forum/view.php?id={cm['id']}").text, "html.parser")
+                ids = dict.fromkeys(urllib.parse.parse_qs(urllib.parse.urlparse(a["href"]).query)["d"][0]
+                                    for a in listing.select('a[href*="discuss.php?d="]'))
+                for d in ids:
+                    line = post_line(m.get(f"{L.BASE}/mod/forum/discuss.php?d={d}").text, since)
+                    if line:
+                        out.append(line)
+            elif mod == "resource":
+                line = f"FILE aula:{cm['id']} {squash(cm['name'])}"
+                if GRADE_FILE.search(cm["name"]):
+                    r = m.get(f"{L.BASE}/mod/resource/view.php?id={cm['id']}&redirect=1", stream=True)
+                    line += f" | file: {pluginfile_name(r.url)}"
+                    r.close()
+                out.append(line)
+    except Exception as e:  # one course failing must not hide the others
+        out.append(f"ERROR in course {c['id']}: {e}")
+    return "\n".join(out)
+
+
+def report(since=None):
+    m = Moodle()
+    m.login()
+    courses = [c for c in m.ajax("core_course_get_enrolled_courses_by_timeline_classification",
+                                 {"offset": 0, "limit": 0, "classification": "inprogress", "sort": "fullname"})["courses"]
+               if not REPORT_SKIP.search(c["fullname"])]
+    print(f"COURSES {len(courses)}")
+    for c in courses:
+        print(course_report(m, c, since), flush=True)
+
+
 # ---------------------------------------------------------------- cli
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("cmd", choices=["run", "tick", "schedule", "test-email", "test-ntfy", "courses"])
+    ap.add_argument("cmd", choices=["run", "tick", "schedule", "test-email", "test-ntfy", "courses", "report"])
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--since", type=dt.date.fromisoformat, help="report: notice-board posts from this date")
     ap.add_argument("--with-error", action="store_true", help="test-email: also send a sample error alert")
     ap.add_argument("-v", "--verbose", action="store_true")
     a = ap.parse_args()
@@ -1110,6 +1214,11 @@ def main():
     elif a.cmd == "test-ntfy":
         send_ntfy("Aula sync: test", f"Test notification from aula-sync at {dt.datetime.now():%Y-%m-%d %H:%M}.")
         print("sent")
+    elif a.cmd == "report":
+        try:
+            report(a.since)
+        except L.AuthError as e:
+            sys.exit(f"ERROR: Aula Global login failed: {e}")
     elif a.cmd == "courses":
         config = load_json(CONFIG, None) or {"courses": {}}
         m = Moodle()
