@@ -136,6 +136,7 @@ APP="$HOME/Library/Application Support/aula-sync/app"
 "$APP/.venv/bin/python" "$APP/aula_sync.py" run --dry-run       # what would be downloaded
 "$APP/.venv/bin/python" "$APP/aula_sync.py" schedule            # interval and next lecture triggers
 "$APP/.venv/bin/python" "$APP/aula_sync.py" courses             # courses and folder mapping
+"$APP/.venv/bin/python" "$APP/aula_sync.py" report --since 2026-11-01   # read-only grades/assignments/notices
 "$APP/.venv/bin/python" "$APP/aula_sync.py" test-email --with-error
 "$APP/.venv/bin/python" "$APP/aula_sync.py" test-ntfy
 launchctl kickstart gui/$(id -u)/local.aula-sync                # trigger the agent

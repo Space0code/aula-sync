@@ -260,5 +260,29 @@ class Schedule(unittest.TestCase):
         self.assertIsNone(A.due(t + 600 * m, t + m, trig))  # no slot since: night stays quiet
 
 
+class Report(unittest.TestCase):
+    def test_grade_lines(self):
+        html = """<table class="user-grade"><tr><th>Item</th><th>Weight</th><th>Grade</th><th>Range</th></tr>
+        <tr><th>Quiz 1 Cell actions</th><td>16.67 %</td><td>9.25</td><td>0–10</td></tr>
+        <tr><th>Quiz 2</th><td>16.67 %</td><td>-</td><td>0–10</td></tr></table>"""
+        self.assertEqual(A.grade_lines(html), ["GRADE Quiz 1 | 16.67 % | 9.25 | 0–10"])
+
+    def test_activity_line(self):
+        html = """<div id="region-main"><div data-region="activity-dates">Due: Wednesday, 3 December 2026, 11:59 PM</div>
+        Submission status Submitted for grading Grading status Graded Grade 8.50 / 10.00
+        <div class="feedback">Good work. TOTAL: 8,5 puntos</div></div>"""
+        line = A.activity_line({"module": "assign", "id": 7, "name": "Lab  3"}, html)
+        self.assertEqual(line, "ASSIGN aula:7 Lab 3 | Due: Wednesday, 3 December 2026, 11:59 PM | "
+                               "Submitted for grading Graded | marks: Grade 8.50 / 10.00; TOTAL: 8,5 puntos"
+                               " | feedback end: Good work. TOTAL: 8,5 puntos")
+
+    def test_post_line_since(self):
+        html = """<article data-region="post"><h3>Exam room</h3><time datetime="2026-11-20T10:00:00+01:00">
+        Thursday, 20 November</time><div class="post-content-container">Room 52.119</div></article>"""
+        self.assertIsNone(A.post_line(html, A.dt.date(2026, 11, 21)))
+        self.assertEqual(A.post_line(html, A.dt.date(2026, 11, 20)),
+                         "POST Thursday, 20 November | Exam room | Room 52.119")
+
+
 if __name__ == "__main__":
     unittest.main()
